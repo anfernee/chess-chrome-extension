@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import PIL; print\\('PIL available'\\)\")",
+      "Bash(npm -v)",
+      "Bash(npm view *)",
+      "Bash(npm init *)",
+      "Bash(npm install *)",
+      "Bash(npm create *)",
+      "Bash(node scripts/make-icons.mjs)",
+      "Bash(node -e ' *)"
+    ]
+  }
+}
