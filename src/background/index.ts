@@ -16,6 +16,36 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {})
 })
 
+// Register a distinct side panel document per tab (instead of the one shared window-level panel
+// Chrome defaults to), so each tab keeps its own analysis/chat state when you switch away and back.
+// The tabId is passed via the URL so each panel instance knows which tab it belongs to.
+async function registerSidePanelForTab(tabId: number): Promise<void> {
+  try {
+    await chrome.sidePanel.setOptions({
+      tabId,
+      path: `src/sidepanel/index.html?tabId=${tabId}`,
+      enabled: true,
+    })
+  } catch {
+    // Tab may have closed already - ignore.
+  }
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const tabs = await chrome.tabs.query({})
+  for (const tab of tabs) {
+    if (tab.id !== undefined) void registerSidePanelForTab(tab.id)
+  }
+})
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined) void registerSidePanelForTab(tab.id)
+})
+
+chrome.tabs.onUpdated.addListener((tabId) => {
+  void registerSidePanelForTab(tabId)
+})
+
 async function getSettings(): Promise<AgentSettings> {
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY)
   return { ...DEFAULT_SETTINGS, ...(stored[SETTINGS_STORAGE_KEY] ?? {}) }

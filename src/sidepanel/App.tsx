@@ -32,33 +32,61 @@ export function App() {
 
   const prevGameRef = useRef<ScrapedGame | null>(null)
 
-  const fetchGameFromActiveTab = useCallback(async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (!tab?.id) return
-    try {
-      const message: RequestGameMessage = { type: 'REQUEST_GAME' }
-      const res = (await chrome.tabs.sendMessage(tab.id, message)) as { game: ScrapedGame | null } | undefined
-      if (res?.game) setGame(res.game)
-    } catch {
-      // No content script on this tab (not a chess site, or page hasn't loaded yet) - ignore.
+  // Each side panel instance is registered (by the background script) with its own tab's ID in
+  // the URL, so it always tracks that one tab - never "whichever tab is currently focused".
+  // Falls back to querying the active tab if opened without that param (e.g. via the window-level
+  // default panel, before the background script has registered a per-tab one for it).
+  const [tabId, setTabId] = useState<number | null>(null)
+  useEffect(() => {
+    const fromUrl = new URLSearchParams(location.search).get('tabId')
+    if (fromUrl) {
+      setTabId(Number(fromUrl))
+    } else {
+      chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+        if (tab?.id !== undefined) setTabId(tab.id)
+      })
     }
   }, [])
 
-  // Track the game on the active tab, and follow along as the side panel stays open across tabs.
+  const fetchGame = useCallback(async () => {
+    if (tabId === null) return
+    try {
+      const message: RequestGameMessage = { type: 'REQUEST_GAME' }
+      const res = (await chrome.tabs.sendMessage(tabId, message)) as { game: ScrapedGame | null } | undefined
+      if (res?.game) setGame(res.game)
+    } catch {
+      console.log('No content script on this tab, or it failed to respond.')
+    }
+  }, [tabId])
+
+  const navRetryTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+
+  // A tab navigation's URL updates before the destination site finishes rendering its move list,
+  // so a single fetch right after the event often sees stale DOM - retry a few times to catch up.
+  const rescanWithRetries = useCallback(() => {
+    navRetryTimersRef.current.forEach(clearTimeout)
+    navRetryTimersRef.current = [500, 1500, 3000].map((delay) => setTimeout(fetchGame, delay))
+    fetchGame()
+  }, [fetchGame])
+
+  // Track the game on this panel's own tab, regardless of which tab is currently focused.
   useEffect(() => {
-    fetchGameFromActiveTab()
-    const onMessage = (message: GameUpdatedMessage) => {
-      if (message.type === 'GAME_UPDATED') setGame(message.game)
+    if (tabId === null) return
+    fetchGame()
+    const onMessage = (message: GameUpdatedMessage, sender: chrome.runtime.MessageSender) => {
+      if (message.type === 'GAME_UPDATED' && sender.tab?.id === tabId) setGame(message.game)
+    }
+    const onTabUpdated = (updatedTabId: number) => {
+      if (updatedTabId === tabId) rescanWithRetries()
     }
     chrome.runtime.onMessage.addListener(onMessage)
-    chrome.tabs.onActivated.addListener(fetchGameFromActiveTab)
-    chrome.tabs.onUpdated.addListener(fetchGameFromActiveTab)
+    chrome.tabs.onUpdated.addListener(onTabUpdated)
     return () => {
       chrome.runtime.onMessage.removeListener(onMessage)
-      chrome.tabs.onActivated.removeListener(fetchGameFromActiveTab)
-      chrome.tabs.onUpdated.removeListener(fetchGameFromActiveTab)
+      chrome.tabs.onUpdated.removeListener(onTabUpdated)
+      navRetryTimersRef.current.forEach(clearTimeout)
     }
-  }, [fetchGameFromActiveTab])
+  }, [tabId, fetchGame, rescanWithRetries])
 
   // Track whether an API key is configured, so we can nudge the user toward Settings.
   useEffect(() => {
@@ -177,9 +205,9 @@ export function App() {
     return (
       <div className="flex flex-col items-center justify-center h-screen gap-3 p-6 text-center">
         <h1 className="text-lg font-semibold">Chess Agent</h1>
-        <p className="text-sm text-neutral-400">Open a game on chess.com or lichess.org, then come back here.</p>
-        <button className="btn btn-sm" onClick={fetchGameFromActiveTab}>
-          Rescan current tab
+        <p className="text-sm text-neutral-400">Navigate this tab to a game on chess.com or lichess.org.</p>
+        <button className="btn btn-sm" onClick={fetchGame}>
+          Rescan
         </button>
       </div>
     )
@@ -191,9 +219,14 @@ export function App() {
         <h1 className="text-base font-semibold truncate">
           {game.white} vs {game.black}
         </h1>
-        <button className="btn btn-ghost btn-xs shrink-0" onClick={() => chrome.runtime.openOptionsPage()}>
-          Settings
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button className="btn btn-ghost btn-xs" onClick={fetchGame}>
+            Rescan
+          </button>
+          <button className="btn btn-ghost btn-xs" onClick={() => chrome.runtime.openOptionsPage()}>
+            Settings
+          </button>
+        </div>
       </div>
 
       {hasApiKey === false && (

@@ -82,6 +82,7 @@ export function registerGameProvider(scrape: () => ScrapedGame | null) {
 
   chrome.runtime.onMessage.addListener((message: RequestGameMessage, _sender, sendResponse) => {
     if (message.type === 'REQUEST_GAME') {
+      rescan()
       sendResponse({ game: lastGame })
     }
     return false
